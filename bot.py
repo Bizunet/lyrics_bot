@@ -98,7 +98,6 @@ async def handle_audio(update: Update, context: ContextTypes.DEFAULT_TYPE):
             contents=[uploaded_audio, prompt],
             config=types.GenerateContentConfig(
                 temperature=0.2,
-                frequency_penalty=0.5,
             ),
         )
 
