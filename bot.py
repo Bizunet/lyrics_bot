@@ -1,5 +1,12 @@
 import os
+import asyncio
 import logging
+import shutil
+import tempfile
+from urllib.parse import urlparse
+
+import imageio_ffmpeg
+import yt_dlp
 from dotenv import load_dotenv
 from telegram import Update
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
@@ -31,11 +38,67 @@ MIME_MAP = {
     "webm": "audio/webm",
 }
 
+YOUTUBE_HOSTS = {
+    "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "music.youtube.com",
+    "youtu.be",
+    "www.youtu.be",
+    "youtube-nocookie.com",
+    "www.youtube-nocookie.com",
+}
+
+def is_youtube_url(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+        hostname = parsed.hostname
+    except ValueError:
+        return False
+
+    return parsed.scheme in {"http", "https"} and hostname in YOUTUBE_HOSTS
+
+def youtube_to_audio(url: str, output_dir: str | None = None) -> str:
+    """Download a YouTube URL and convert it to an MP3 file."""
+    if not is_youtube_url(url):
+        raise ValueError("Please provide a valid YouTube URL.")
+
+    created_output_dir = output_dir is None
+    output_dir = output_dir or tempfile.mkdtemp(prefix="youtube_audio_")
+    os.makedirs(output_dir, exist_ok=True)
+
+    ydl_options = {
+        "format": "bestaudio/best",
+        "outtmpl": os.path.join(output_dir, "%(id)s.%(ext)s"),
+        "noplaylist": True,
+        "ffmpeg_location": imageio_ffmpeg.get_ffmpeg_exe(),
+        "postprocessors": [{
+            "key": "FFmpegExtractAudio",
+            "preferredcodec": "mp3",
+            "preferredquality": "192",
+        }],
+    }
+
+    try:
+        with yt_dlp.YoutubeDL(ydl_options) as ydl:
+            info = ydl.extract_info(url, download=True)
+            output_path = os.path.splitext(ydl.prepare_filename(info))[0] + ".mp3"
+
+        if not os.path.isfile(output_path):
+            raise RuntimeError("The YouTube audio conversion did not produce a file.")
+    except Exception:
+        if created_output_dir:
+            shutil.rmtree(output_dir, ignore_errors=True)
+        raise
+
+    return output_path
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     welcome_text = (
         "👋 Send me any voice message, song, or audio file!\n\n"
         "I will detect the language (including Amharic / አማርኛ, English, Arabic, and more) "
-        "and send back the full lyrics or transcription."
+        "and send back the full lyrics or transcription.\n\n"
+        "Use /youtube <YouTube URL> to download and convert a video to MP3."
     )
     await update.message.reply_text(welcome_text)
 
@@ -46,6 +109,32 @@ async def about(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "and to improve accessibility for Deaf and hard-of-hearing people."
     )
     await update.message.reply_text(about_text)
+
+async def handle_youtube(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    message = update.message
+    if not context.args:
+        await message.reply_text("Usage: /youtube <YouTube URL>")
+        return
+
+    url = context.args[0]
+    status_msg = await message.reply_text("🎬 Downloading and converting YouTube audio...")
+    local_path = None
+
+    try:
+        local_path = await asyncio.to_thread(youtube_to_audio, url)
+        await message.reply_audio(audio=local_path, caption="🎵 YouTube audio (MP3)")
+        await status_msg.delete()
+    except Exception as e:
+        logging.error(f"Error converting YouTube audio: {e}")
+        await status_msg.edit_text(f"❌ Error: {str(e)[:300]}")
+    finally:
+        if local_path and os.path.exists(local_path):
+            temp_dir = os.path.dirname(local_path)
+            os.remove(local_path)
+            try:
+                os.rmdir(temp_dir)
+            except OSError:
+                pass
 
 async def handle_audio(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message = update.message
@@ -127,6 +216,7 @@ def main():
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("about", about))
+    app.add_handler(CommandHandler("youtube", handle_youtube))
     app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO | filters.Document.AUDIO, handle_audio))
 
     webhook_url = os.getenv("RENDER_EXTERNAL_URL")
