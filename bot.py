@@ -74,18 +74,38 @@ def youtube_to_audio(url: str, output_dir: str | None = None) -> str:
     created_output_dir = output_dir is None
     output_dir = output_dir or tempfile.mkdtemp(prefix="youtube_audio_")
     os.makedirs(output_dir, exist_ok=True)
+    cookie_file = None
 
     ydl_options = {
         "format": "bestaudio/best",
         "outtmpl": os.path.join(output_dir, "%(id)s.%(ext)s"),
         "noplaylist": True,
         "ffmpeg_location": imageio_ffmpeg.get_ffmpeg_exe(),
+        "remote_components": ["ejs:github"],
         "postprocessors": [{
             "key": "FFmpegExtractAudio",
             "preferredcodec": "mp3",
             "preferredquality": "192",
         }],
     }
+
+    cookie_path = os.getenv("YOUTUBE_COOKIES_FILE")
+    cookie_data = os.getenv("YOUTUBE_COOKIES")
+    if cookie_path:
+        if not os.path.isfile(cookie_path):
+            raise FileNotFoundError("YOUTUBE_COOKIES_FILE does not point to a valid file.")
+        ydl_options["cookiefile"] = cookie_path
+    elif cookie_data:
+        cookie_file = tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            prefix="youtube_cookies_",
+            suffix=".txt",
+            delete=False,
+        )
+        cookie_file.write(cookie_data.replace("\\n", "\n"))
+        cookie_file.close()
+        ydl_options["cookiefile"] = cookie_file.name
 
     try:
         with yt_dlp.YoutubeDL(ydl_options) as ydl:
@@ -98,6 +118,9 @@ def youtube_to_audio(url: str, output_dir: str | None = None) -> str:
         if created_output_dir:
             shutil.rmtree(output_dir, ignore_errors=True)
         raise
+    finally:
+        if cookie_file and os.path.exists(cookie_file.name):
+            os.remove(cookie_file.name)
 
     return output_path
 
@@ -141,7 +164,14 @@ async def handle_youtube(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await status_msg.delete()
     except Exception as e:
         logging.error(f"Error converting YouTube audio: {e}")
-        await status_msg.edit_text(f"❌ Error: {str(e)[:300]}")
+        error = str(e)
+        if "not a bot" in error.lower() or "sign in" in error.lower():
+            await status_msg.edit_text(
+                "❌ YouTube blocked this server's IP. "
+                "Configure YOUTUBE_COOKIES or YOUTUBE_COOKIES_FILE on the deployment."
+            )
+        else:
+            await status_msg.edit_text(f"❌ Error: {error[:300]}")
     finally:
         if local_path and os.path.exists(local_path):
             temp_dir = os.path.dirname(local_path)
