@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 import imageio_ffmpeg
 import yt_dlp
 from dotenv import load_dotenv
-from telegram import Update
+from telegram import BotCommand, Update
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
 from google import genai
 from google.genai import types
@@ -49,8 +49,15 @@ YOUTUBE_HOSTS = {
     "www.youtube-nocookie.com",
 }
 
+def normalize_youtube_url(url: str) -> str:
+    url = url.strip()
+    if url.startswith("<") and url.endswith(">"):
+        url = url[1:-1].strip()
+    return url
+
 def is_youtube_url(url: str) -> bool:
     try:
+        url = normalize_youtube_url(url)
         parsed = urlparse(url)
         hostname = parsed.hostname
     except ValueError:
@@ -60,6 +67,7 @@ def is_youtube_url(url: str) -> bool:
 
 def youtube_to_audio(url: str, output_dir: str | None = None) -> str:
     """Download a YouTube URL and convert it to an MP3 file."""
+    url = normalize_youtube_url(url)
     if not is_youtube_url(url):
         raise ValueError("Please provide a valid YouTube URL.")
 
@@ -92,6 +100,13 @@ def youtube_to_audio(url: str, output_dir: str | None = None) -> str:
         raise
 
     return output_path
+
+async def set_command_menu(application: Application):
+    await application.bot.set_my_commands([
+        BotCommand("start", "Start the bot"),
+        BotCommand("youtube", "Convert a YouTube link to MP3"),
+        BotCommand("about", "About GetLyrics"),
+    ])
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     welcome_text = (
@@ -212,7 +227,7 @@ async def handle_audio(update: Update, context: ContextTypes.DEFAULT_TYPE):
             os.remove(local_path)
 
 def main():
-    app = Application.builder().token(TELEGRAM_TOKEN).build()
+    app = Application.builder().token(TELEGRAM_TOKEN).post_init(set_command_menu).build()
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("about", about))
